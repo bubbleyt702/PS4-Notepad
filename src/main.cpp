@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <sys/stat.h>
 #include <vector>
@@ -45,6 +46,7 @@ static PendingAction gPendingAction = ACTION_NONE;
 static std::string gPendingPath;
 static int gDialogChoice = 0;
 static int gToolbarFocus = 0;
+static int gScrollLine = 0;
 
 struct Color { Uint8 r, g, b, a; };
 static const Color C_BG       = { 18, 22, 30, 255 };
@@ -256,6 +258,7 @@ static bool openPath(const std::string &input) {
     gDocument.swap(contents);
     gCurrentPath = path;
     gCursor = 0;
+    gScrollLine = 0;
     clearSelection();
     gModified = false;
     gStatus = "Opened: " + path;
@@ -276,7 +279,7 @@ static void performPendingAction() {
     PendingAction action = gPendingAction;
     gPendingAction = ACTION_NONE;
     if (action == ACTION_NEW) {
-        gDocument.clear(); gCurrentPath.clear(); gCursor = 0;
+        gDocument.clear(); gCurrentPath.clear(); gCursor = 0; gScrollLine = 0;
         clearSelection(); gModified = false; gStatus = "New document";
     } else if (action == ACTION_OPEN) {
         openPath(gPendingPath);
@@ -338,17 +341,48 @@ static void drawButton(int x, int y, int w, const std::string &label, bool focus
 }
 static void drawEditor() {
     const int left = 48, top = 150, width = 1824, height = 830;
-    fillRect(left, top, width, height, (Color){ 14, 18, 25, 255 });
+    fillRect(left, top, width, height, Color{ 14, 18, 25, 255 });
     strokeRect(left, top, width, height, C_BORDER);
 
-    int x = left + 24;
-    int y = top + 20;
     const int lineHeight = 30;
-    int baselineOffset = 22;
-    int right = left + width - 24;
-    int bottom = top + height - 12;
-    size_t cursorX = (size_t)-1;
+    const int firstX = left + 24;
+    const int right = left + width - 24;
+    const int bottom = top + height - 12;
+    const int visibleLines = (height - 40) / lineHeight;
+
+    // First pass: locate the cursor in wrapped visual lines and keep it visible.
+    int logicalLine = 0;
+    int logicalX = firstX;
+    int cursorLine = 0;
+    for (size_t i = 0; i < gDocument.size();) {
+        size_t n = 0;
+        unsigned int cp = decodeUtf8(gDocument, i, &n);
+        if (cp == '\n') {
+            if (i == gCursor) cursorLine = logicalLine;
+            ++logicalLine;
+            logicalX = firstX;
+            i += n;
+            continue;
+        }
+        int advance = std::max(1, glyphAdvance(cp));
+        if (logicalX + advance > right) {
+            ++logicalLine;
+            logicalX = firstX;
+        }
+        if (i == gCursor) cursorLine = logicalLine;
+        logicalX += advance;
+        i += n;
+    }
+    if (gCursor == gDocument.size()) cursorLine = logicalLine;
+    if (cursorLine < gScrollLine) gScrollLine = cursorLine;
+    if (cursorLine >= gScrollLine + visibleLines)
+        gScrollLine = cursorLine - visibleLines + 1;
+
+    int x = firstX;
+    int y = top + 20;
+    int cursorX = -1;
     int cursorY = y;
+    logicalLine = 0;
 
     SDL_Rect clip = { left + 2, top + 2, width - 4, height - 4 };
     SDL_RenderSetClipRect(gRenderer, &clip);
@@ -356,34 +390,44 @@ static void drawEditor() {
     for (size_t i = 0; i < gDocument.size();) {
         size_t n = 0;
         unsigned int cp = decodeUtf8(gDocument, i, &n);
-        if (i == gCursor) { cursorX = (size_t)x; cursorY = y; }
         if (cp == '\n') {
-            x = left + 24; y += lineHeight; i += n;
+            if (i == gCursor) { cursorX = x; cursorY = y; }
+            x = firstX;
+            ++logicalLine;
+            y = top + 20 + (logicalLine - gScrollLine) * lineHeight;
+            i += n;
             continue;
         }
         int advance = std::max(1, glyphAdvance(cp));
-        if (x + advance > right) { x = left + 24; y += lineHeight; }
+        if (x + advance > right) {
+            x = firstX;
+            ++logicalLine;
+            y = top + 20 + (logicalLine - gScrollLine) * lineHeight;
+        }
+        if (i == gCursor) { cursorX = x; cursorY = y; }
+
         if (y + lineHeight >= top && y < bottom) {
             bool selected = false;
             if (hasSelection()) {
-                size_t a, b; selectionRange(&a, &b);
+                size_t a, b;
+                selectionRange(&a, &b);
                 selected = i >= a && i < b;
             }
             if (selected) fillRect(x, y - 2, advance, lineHeight, C_SELECT);
-            drawGlyph(cp, x, y + baselineOffset, C_TEXT);
+            drawGlyph(cp, x, y + 22, C_TEXT);
         }
         x += advance;
         i += n;
     }
-    if (gCursor == gDocument.size()) { cursorX = (size_t)x; cursorY = y; }
-    if (cursorX != (size_t)-1 && cursorY + lineHeight >= top && cursorY < bottom) {
+    if (gCursor == gDocument.size()) { cursorX = x; cursorY = y; }
+    if (cursorX >= 0 && cursorY + lineHeight >= top && cursorY < bottom) {
         setColor(C_ACCENT);
-        SDL_RenderDrawLine(gRenderer, (int)cursorX, cursorY - 1, (int)cursorX, cursorY + 25);
+        SDL_RenderDrawLine(gRenderer, cursorX, cursorY - 1, cursorX, cursorY + 25);
     }
     SDL_RenderSetClipRect(gRenderer, NULL);
 }
 static void drawDialog() {
-    fillRect(0, 0, SCREEN_W, SCREEN_H, (Color){ 0, 0, 0, 155 });
+    fillRect(0, 0, SCREEN_W, SCREEN_H, Color{ 0, 0, 0, 155 });
     int x = 470, y = 360, w = 980, h = 350;
     fillRect(x, y, w, h, C_PANEL);
     strokeRect(x, y, w, h, C_ACCENT);
@@ -392,7 +436,7 @@ static void drawDialog() {
         drawText(gDialog == DIALOG_OPEN
             ? "Enter an absolute path, or a filename inside /data/PS4-Notepad:"
             : "Enter a filename (saved in /data/PS4-Notepad) or an absolute path:", x + 36, y + 82, C_MUTED);
-        fillRect(x + 36, y + 145, w - 72, 64, (Color){ 12, 16, 22, 255 });
+        fillRect(x + 36, y + 145, w - 72, 64, Color{ 12, 16, 22, 255 });
         strokeRect(x + 36, y + 145, w - 72, 64, C_ACCENT);
         drawText(gPathInput + "_", x + 54, y + 164, C_TEXT, w - 110);
         drawText("ENTER: confirm     ESC: cancel", x + 36, y + 250, C_MUTED);
