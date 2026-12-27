@@ -33,6 +33,7 @@ jobs:
             exit 1
           fi
           echo "OO_PS4_TOOLCHAIN=$TOOLCHAIN_ROOT" >> "$GITHUB_ENV"
+          echo "$TOOLCHAIN_ROOT/bin/linux" >> "$GITHUB_PATH"
 
       - name: Build PKG
         run: make
