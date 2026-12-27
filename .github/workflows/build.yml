@@ -19,13 +19,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld make curl libicu-dev
 
-      # PkgTool.Core needs the OpenSSL 1.1 ABI; Ubuntu's current runner has OpenSSL 3.
-      - name: Install OpenSSL 1.1 compatibility library
+      # PkgTool.Core needs the OpenSSL 1.1 ABI. Install the signed Ubuntu
+      # Focal package through APT instead of downloading an unchecked .deb.
+      - name: Install OpenSSL 1.1 compatibility library from Ubuntu
         run: |
-          curl -L --fail --retry 3 \
-            https://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb \
-            -o "$RUNNER_TEMP/libssl1.1.deb"
-          sudo dpkg -i "$RUNNER_TEMP/libssl1.1.deb"
+          echo "deb http://archive.ubuntu.com/ubuntu focal main universe" | sudo tee /etc/apt/sources.list.d/focal-compat.list
+          echo "deb http://archive.ubuntu.com/ubuntu focal-updates main universe" | sudo tee -a /etc/apt/sources.list.d/focal-compat.list
+          echo "deb http://security.ubuntu.com/ubuntu focal-security main universe" | sudo tee -a /etc/apt/sources.list.d/focal-compat.list
+          sudo apt-get update
+          sudo apt-get install -y libssl1.1
           ldconfig -p | grep -E 'lib(ssl|crypto)\.so\.1\.1'
 
       - name: Download OpenOrbis toolchain
