@@ -5,6 +5,9 @@ TITLE_ID    := NTPD00001
 CONTENT_ID  := IV0000-NTPD00001_00-PS4NOTEPAD000000
 
 TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
+
+# PkgTool.Core is a .NET app; invariant mode avoids an ICU runtime dependency.
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT := 1
 PROJDIR     := $(shell basename $(CURDIR))
 INTDIR      := build
 CDIR        := linux
