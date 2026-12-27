@@ -1,57 +1,101 @@
 name: Build PS4 Notepad
-
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-      - phase1/core-editor
+    branches: [main, phase1/core-editor]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: ps4-notepad-build
+  cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+
+      - name: Cache OpenOrbis toolchain and SDL2 archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/oo
+            oo.tar.gz
+            SDL2.tar.gz
+          key: ps4-notepad-oo054-sdl10-v1
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld make curl libicu-dev
+          sudo apt-get install -y make curl libicu-dev clang lld python3
 
-      # PkgTool.Core needs the OpenSSL 1.1 ABI. Install the signed Ubuntu
-      # Focal package through APT instead of downloading an unchecked .deb.
-      - name: Install OpenSSL 1.1 compatibility library from Ubuntu
+      # Same pinned OpenSSL 1.1 package and installation method as the
+      # known-working PS4 Calculator workflow.
+      - name: Install libssl1.1 for PkgTool.Core
         run: |
-          echo "deb http://archive.ubuntu.com/ubuntu focal main universe" | sudo tee /etc/apt/sources.list.d/focal-compat.list
-          echo "deb http://archive.ubuntu.com/ubuntu focal-updates main universe" | sudo tee -a /etc/apt/sources.list.d/focal-compat.list
-          echo "deb http://security.ubuntu.com/ubuntu focal-security main universe" | sudo tee -a /etc/apt/sources.list.d/focal-compat.list
-          sudo apt-get update
-          sudo apt-get install -y libssl1.1
+          url="https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb"
+          curl -fL --retry 3 --retry-delay 2 "$url" -o libssl1.1.deb
+          sudo dpkg -i libssl1.1.deb
           ldconfig -p | grep -E 'lib(ssl|crypto)\.so\.1\.1'
 
-      - name: Download OpenOrbis toolchain
+      - name: Download OpenOrbis Toolchain v0.5.4
         run: |
-          mkdir -p "$RUNNER_TEMP/openorbis"
-          curl -L --fail --retry 3 \
-            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
-            -o "$RUNNER_TEMP/openorbis/toolchain.tar.gz"
-          tar -xzf "$RUNNER_TEMP/openorbis/toolchain.tar.gz" -C "$RUNNER_TEMP/openorbis"
-          TOOLCHAIN_ROOT="$(find "$RUNNER_TEMP/openorbis" -type f -name create-fself -print -quit | sed 's#/bin/linux/create-fself$##')"
-          if [ -z "$TOOLCHAIN_ROOT" ]; then
-            echo "Could not locate create-fself in the extracted toolchain"
-            find "$RUNNER_TEMP/openorbis" -maxdepth 5 -type f | head -100
-            exit 1
+          if [ ! -s oo.tar.gz ]; then
+            curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -o oo.tar.gz
           fi
-          echo "OO_PS4_TOOLCHAIN=$TOOLCHAIN_ROOT" >> "$GITHUB_ENV"
-          echo "$TOOLCHAIN_ROOT/bin/linux" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/oo"
+          if ! find "$HOME/oo" -name link.x -print -quit | grep -q .; then
+            tar -xzf oo.tar.gz -C "$HOME/oo"
+          fi
+          root="$(dirname "$(find "$HOME/oo" -name link.x -print -quit)")"
+          test -n "$root"
+          echo "OO_PS4_TOOLCHAIN=$root" >> "$GITHUB_ENV"
+          echo "$root/bin/linux" >> "$GITHUB_PATH"
 
-      - name: Build PKG
-        run: make
+      - name: Install SDL2 PS4 port
+        run: |
+          if [ ! -s SDL2.tar.gz ]; then
+            curl -fsSL https://github.com/OpenOrbis/SDL-PS4/releases/download/v1.0/SDL2.tar.gz -o SDL2.tar.gz
+          fi
+          tar -xzf SDL2.tar.gz -C "$OO_PS4_TOOLCHAIN"
 
-      - name: Upload PKG
+      - name: Prepare package assets
+        run: |
+          mkdir -p sce_sys/about sce_module assets/fonts
+          rs="$(find "$OO_PS4_TOOLCHAIN" -name right.sprx -print -quit)"
+          test -n "$rs"
+          cp "$rs" sce_sys/about/right.sprx
+          libc="$(find "$OO_PS4_TOOLCHAIN" -type f -name libc.prx -print -quit)"
+          fios="$(find "$OO_PS4_TOOLCHAIN" -type f -name libSceFios2.prx -print -quit)"
+          test -n "$libc" && test -n "$fios"
+          cp "$libc" sce_module/libc.prx
+          cp "$fios" sce_module/libSceFios2.prx
+          if [ ! -s assets/fonts/VeraMono.ttf ]; then
+            font="$(find "$OO_PS4_TOOLCHAIN" -path '*/samples/SDL2/assets/fonts/VeraMono.ttf' -print -quit)"
+            test -n "$font"
+            cp "$font" assets/fonts/VeraMono.ttf
+          fi
+          if [ ! -s sce_sys/icon0.png ]; then
+            icon="$(find "$OO_PS4_TOOLCHAIN" -path '*/samples/SDL2/sce_sys/icon0.png' -print -quit)"
+            test -n "$icon"
+            cp "$icon" sce_sys/icon0.png
+          fi
+          test -s assets/fonts/VeraMono-LICENSE.txt
+
+      - name: Build and validate PKG
+        run: |
+          clangxx="$(find "$OO_PS4_TOOLCHAIN" -type f -name clang++ -print -quit)"
+          lld="$(find "$OO_PS4_TOOLCHAIN" -type f -name ld.lld -print -quit)"
+          make CXX="\${clangxx:-clang++}" LD="\${lld:-ld.lld}"
+          pkg="IV0000-NTPD00001_00-PS4NOTEPAD000000.pkg"
+          test -s "$pkg"
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose "$pkg"
+
+      - name: Upload PKG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PS4-Notepad-Phase1-PKG
+          name: PS4-Notepad-PKG
           path: "*.pkg"
           if-no-files-found: error
+          retention-days: 30
