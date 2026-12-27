@@ -116,30 +116,108 @@ static size_t nextCodepoint(const std::string &s, size_t pos) {
     return std::min(s.size(), pos + utf8Length(s, pos));
 }
 
-static void drawGlyph(unsigned int cp, int x, int baseline, Color color) {
-    if (!gFont || FT_Load_Char(gFont, cp, FT_LOAD_RENDER) != 0) return;
-    FT_GlyphSlot slot = gFont->glyph;
-    FT_Bitmap &bm = slot->bitmap;
-    int left = x + slot->bitmap_left;
-    int top = baseline - slot->bitmap_top;
-    setColor(color);
-    for (unsigned int row = 0; row < bm.rows; ++row) {
-        for (unsigned int col = 0; col < bm.width; ++col) {
-            int pitch = bm.pitch;
-            const unsigned char *line = pitch >= 0
-                ? bm.buffer + row * (unsigned int)pitch
-                : bm.buffer + (bm.rows - 1 - row) * (unsigned int)(-pitch);
-            unsigned char coverage = line[col];
-            if (coverage > 20) {
-                SDL_SetRenderDrawColor(gRenderer, color.r, color.g, color.b, coverage);
-                SDL_RenderDrawPoint(gRenderer, left + (int)col, top + (int)row);
+// Cache rasterized glyph textures. The old implementation issued one
+// SDL_RenderDrawPoint call for every visible glyph pixel on every frame.
+struct CachedGlyph {
+    unsigned int codepoint;
+    SDL_Texture *texture;
+    int width, height, left, top, advance;
+    bool ready;
+};
+static CachedGlyph gAsciiGlyphs[128] = {};
+static CachedGlyph gUnicodeGlyphs[128] = {};
+static unsigned int gUnicodeGlyphNext = 0;
+
+static CachedGlyph *getGlyph(unsigned int cp) {
+    if (!gFont) return NULL;
+    CachedGlyph *entry = NULL;
+    if (cp < 128) {
+        entry = &gAsciiGlyphs[cp];
+    } else {
+        for (unsigned int i = 0; i < 128; ++i) {
+            if (gUnicodeGlyphs[i].ready && gUnicodeGlyphs[i].codepoint == cp) {
+                entry = &gUnicodeGlyphs[i];
+                break;
             }
         }
+        if (!entry) {
+            entry = &gUnicodeGlyphs[gUnicodeGlyphNext++ % 128];
+            if (entry->texture) SDL_DestroyTexture(entry->texture);
+            *entry = {};
+            entry->codepoint = cp;
+        }
+    }
+    if (entry->ready) return entry;
+
+    if (FT_Load_Char(gFont, cp, FT_LOAD_RENDER) != 0) {
+        cp = '?';
+        entry = &gAsciiGlyphs[cp];
+        if (entry->ready) return entry;
+        if (FT_Load_Char(gFont, cp, FT_LOAD_RENDER) != 0) return NULL;
+    }
+
+    FT_GlyphSlot slot = gFont->glyph;
+    FT_Bitmap &bm = slot->bitmap;
+    entry->codepoint = cp;
+    entry->width = (int)bm.width;
+    entry->height = (int)bm.rows;
+    entry->left = slot->bitmap_left;
+    entry->top = slot->bitmap_top;
+    entry->advance = (int)(slot->advance.x >> 6);
+    entry->ready = true;
+
+    if (bm.width > 0 && bm.rows > 0) {
+        SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(
+            0, (int)bm.width, (int)bm.rows, 32, SDL_PIXELFORMAT_ARGB8888);
+        if (!surface) return entry;
+        if (SDL_LockSurface(surface) == 0) {
+            for (unsigned int row = 0; row < bm.rows; ++row) {
+                const unsigned char *line = bm.pitch >= 0
+                    ? bm.buffer + row * (unsigned int)bm.pitch
+                    : bm.buffer + (bm.rows - 1 - row) * (unsigned int)(-bm.pitch);
+                Uint32 *dst = (Uint32 *)((unsigned char *)surface->pixels + row * surface->pitch);
+                for (unsigned int col = 0; col < bm.width; ++col) {
+                    unsigned char coverage = 0;
+                    if (bm.pixel_mode == FT_PIXEL_MODE_GRAY) {
+                        coverage = line[col];
+                        if (bm.num_grays > 1 && bm.num_grays != 256)
+                            coverage = (unsigned char)((unsigned int)coverage * 255u / (bm.num_grays - 1));
+                    } else if (bm.pixel_mode == FT_PIXEL_MODE_MONO) {
+                        coverage = (line[col >> 3] & (0x80u >> (col & 7))) ? 255 : 0;
+                    }
+                    dst[col] = SDL_MapRGBA(surface->format, 255, 255, 255, coverage);
+                }
+            }
+            SDL_UnlockSurface(surface);
+            entry->texture = SDL_CreateTextureFromSurface(gRenderer, surface);
+            if (entry->texture)
+                SDL_SetTextureBlendMode(entry->texture, SDL_BLENDMODE_BLEND);
+        }
+        SDL_FreeSurface(surface);
+    }
+    return entry;
+}
+
+static void clearGlyphCache() {
+    for (unsigned int i = 0; i < 128; ++i) {
+        if (gAsciiGlyphs[i].texture) SDL_DestroyTexture(gAsciiGlyphs[i].texture);
+        if (gUnicodeGlyphs[i].texture) SDL_DestroyTexture(gUnicodeGlyphs[i].texture);
+        gAsciiGlyphs[i] = {};
+        gUnicodeGlyphs[i] = {};
     }
 }
+
+static void drawGlyph(unsigned int cp, int x, int baseline, Color color) {
+    CachedGlyph *glyph = getGlyph(cp);
+    if (!glyph || !glyph->texture) return;
+    SDL_SetTextureColorMod(glyph->texture, color.r, color.g, color.b);
+    SDL_SetTextureAlphaMod(glyph->texture, color.a);
+    SDL_Rect dst = { x + glyph->left, baseline - glyph->top, glyph->width, glyph->height };
+    SDL_RenderCopy(gRenderer, glyph->texture, NULL, &dst);
+}
 static int glyphAdvance(unsigned int cp) {
-    if (!gFont || FT_Load_Char(gFont, cp, FT_LOAD_DEFAULT) != 0) return 12;
-    return (int)(gFont->glyph->advance.x >> 6);
+    CachedGlyph *glyph = getGlyph(cp);
+    return glyph ? std::max(1, glyph->advance) : 12;
 }
 static void drawText(const std::string &text, int x, int y, Color color, int maxWidth = 0) {
     int startX = x;
@@ -820,12 +898,12 @@ int main(int, char **) {
         }
 
         renderFrame();
-        SDL_Delay(12);
     }
 
     logStage("UI_LOOP_EXITED");
     SDL_StopTextInput();
     if (padHandle >= 0) scePadClose(padHandle);
+    clearGlyphCache();
     SDL_DestroyRenderer(gRenderer);
     SDL_DestroyWindow(gWindow);
     if (gFont) FT_Done_Face(gFont);
