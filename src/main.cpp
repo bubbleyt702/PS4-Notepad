@@ -20,6 +20,8 @@
 
 static const int SCREEN_W = 1920;
 static const int SCREEN_H = 1080;
+static const int WINDOW_W = 1280;
+static const int WINDOW_H = 720;
 static const char *DATA_DIR = "/data/PS4-Notepad";
 static const char *FONT_PATH = "/app0/assets/fonts/VeraMono.ttf";
 static const size_t MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -608,7 +610,7 @@ int main(int, char **) {
     logStage("FREETYPE_READY");
 
     gWindow = SDL_CreateWindow("PS4 Notepad", SDL_WINDOWPOS_CENTERED,
-                               SDL_WINDOWPOS_CENTERED, SCREEN_W, SCREEN_H,
+                               SDL_WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H,
                                SDL_WINDOW_SHOWN);
     if (!gWindow) {
         logStage("WINDOW_CREATE_FAILED");
