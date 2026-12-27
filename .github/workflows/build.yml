@@ -28,7 +28,12 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y make curl libicu-dev clang lld python3 cmake
+          sudo apt-get install -y make curl libicu-dev clang lld llvm python3 cmake
+          command -v clang
+          command -v clang++
+          command -v ld.lld
+          command -v llvm-ar
+          command -v llvm-ranlib
 
       # Same pinned OpenSSL 1.1 package and installation method as the
       # known-working PS4 Calculator workflow.
