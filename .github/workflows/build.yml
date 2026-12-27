@@ -60,15 +60,17 @@ jobs:
           ref: ps4
           path: SDL-PS4
 
-      - name: Cache SDL-PS4 library
-        id: cache-sdl2
+      - name: Cache SDL-PS4 and Piglet GPU renderer build
+        id: cache-sdl2-piglet
         uses: actions/cache@v4
         with:
-          path: SDL-PS4/orbis/libSDL2.a
-          key: sdl-ps4-bucanero-ps4-linux-v1
+          path: SDL-PS4/orbis
+          key: sdl-ps4-piglet-oo054-${{ hashFiles('SDL-PS4/**') }}
+          restore-keys: |
+            sdl-ps4-piglet-oo054-
 
       - name: Build SDL-PS4 (Piglet GPU renderer)
-        if: steps.cache-sdl2.outputs.cache-hit != 'true'
+        if: steps.cache-sdl2-piglet.outputs.cache-hit != 'true'
         working-directory: SDL-PS4
         run: |
           mkdir -p orbis
