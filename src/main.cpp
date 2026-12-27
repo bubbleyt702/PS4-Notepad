@@ -188,18 +188,27 @@ static size_t lineEnd(size_t pos) {
 }
 static void moveVertical(bool down, bool extend) {
     size_t start = lineStart(gCursor);
-    size_t column = gCursor - start;
+    size_t column = 0;
+    for (size_t p = start; p < gCursor; p = nextCodepoint(gDocument, p)) ++column;
     if (down) {
         size_t end = lineEnd(gCursor);
         if (end >= gDocument.size()) return;
-        size_t nextStart = end + 1;
-        size_t nextEnd = lineEnd(nextStart);
-        moveCursor(std::min(nextStart + column, nextEnd), extend);
+        size_t target = end + 1;
+        size_t targetEnd = lineEnd(target);
+        while (column > 0 && target < targetEnd) {
+            target = nextCodepoint(gDocument, target);
+            --column;
+        }
+        moveCursor(target, extend);
     } else {
         if (start == 0) return;
-        size_t prevEnd = start - 1;
-        size_t prevStart = lineStart(prevEnd);
-        moveCursor(std::min(prevStart + column, prevEnd), extend);
+        size_t previousEnd = start - 1;
+        size_t target = lineStart(previousEnd);
+        while (column > 0 && target < previousEnd) {
+            target = nextCodepoint(gDocument, target);
+            --column;
+        }
+        moveCursor(target, extend);
     }
 }
 static void backspace() {
@@ -222,7 +231,11 @@ static std::string resolvePath(const std::string &input, bool save) {
     if (input.empty()) return "";
     std::string path = input;
     if (path[0] != '/') path = std::string(DATA_DIR) + "/" + path;
-    if (save && path.find_last_of('.') == std::string::npos) path += ".txt";
+    if (save) {
+        size_t slash = path.find_last_of('/');
+        size_t dot = path.find_last_of('.');
+        if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) path += ".txt";
+    }
     return path;
 }
 static bool saveToPath(const std::string &path) {
