@@ -5,6 +5,8 @@
 
 #include <SDL2/SDL.h>
 #include <orbis/Sysmodule.h>
+#include <orbis/Pad.h>
+#include <orbis/UserService.h>
 #include <proto-include.h>
 
 #include <algorithm>
@@ -24,7 +26,6 @@ static const size_t MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
 
 static SDL_Window *gWindow = NULL;
 static SDL_Renderer *gRenderer = NULL;
-static SDL_Joystick *gController = NULL;
 static FT_Library gFt = NULL;
 static FT_Face gFont = NULL;
 
@@ -557,85 +558,129 @@ static void handleEvent(const SDL_Event &event) {
         }
         return;
     }
-    if (event.type == SDL_JOYBUTTONDOWN) {
-        int b = event.jbutton.button;
-        // OpenOrbis SDL sample's PS4 joystick button mapping: Cross=0, Circle=1,
-        // L1=4, R1=5, Options=9, D-pad=13..16.
-        if (gDialog == DIALOG_CONFIRM) {
-            if (b == 15) gDialogChoice = (gDialogChoice + 2) % 3;
-            else if (b == 16) gDialogChoice = (gDialogChoice + 1) % 3;
-            else if (b == 0) confirmChoice();
-            else if (b == 1) { gDialog = DIALOG_NONE; gPendingAction = ACTION_NONE; }
-        } else if (gDialog == DIALOG_OPEN || gDialog == DIALOG_SAVE) {
-            if (b == 1) { gDialog = DIALOG_NONE; gPendingAction = ACTION_NONE; }
-            else if (b == 0) acceptPathDialog();
-        } else {
-            if (b == 4) gToolbarFocus = (gToolbarFocus + 3) % 4;
-            else if (b == 5) gToolbarFocus = (gToolbarFocus + 1) % 4;
-            else if (b == 0) toolbarAction(gToolbarFocus);
-            else if (b == 9) { if (gCurrentPath.empty()) beginSaveAsDialog(); else saveDocument(); }
-            else if (b == 15) moveCursor(previousCodepoint(gDocument, gCursor), false);
-            else if (b == 16) moveCursor(nextCodepoint(gDocument, gCursor), false);
-            else if (b == 13) moveVertical(false, false);
-            else if (b == 14) moveVertical(true, false);
-        }
-    }
 }
+
+static void logStage(const char *message) {
+    FILE *file = std::fopen("/data/PS4-Notepad.log", "a");
+    if (file) { std::fprintf(file, "%s\n", message); std::fclose(file); }
+}
+static void stayAlive() { for (;;) SDL_Delay(1000); }
 
 int main(int, char **) {
     setvbuf(stdout, NULL, _IONBF, 0);
     mkdir(DATA_DIR, 0777);
+    logStage("ENTRY");
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) != 0) {
-        std::printf("SDL_Init failed: %s\n", SDL_GetError());
-        return 1;
+    // Match the known-working PS4 Calculator SDL2 startup sequence.
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        logStage("SDL_VIDEO_INIT_FAILED");
+        stayAlive();
     }
+    logStage("SDL_VIDEO_INIT_OK");
+
+    OrbisUserServiceInitializeParams userParams{};
+    userParams.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
+    int userId = -1;
+    if (sceUserServiceInitialize(&userParams) != 0) logStage("USER_SERVICE_INIT_FAILED");
+    if (sceUserServiceGetInitialUser(&userId) != 0 || userId < 0) {
+        logStage("GET_INITIAL_USER_FAILED");
+        userId = -1;
+    }
+    if (scePadInit() != 0) logStage("PAD_INIT_FAILED");
+    int padHandle = userId >= 0
+        ? scePadOpen(userId, ORBIS_PAD_PORT_TYPE_STANDARD, 0, NULL) : -1;
+    if (padHandle < 0) logStage("PAD_OPEN_FAILED");
+    else logStage("NATIVE_PAD_OPEN_OK");
+
     if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_FREETYPE_OL) < 0) {
-        std::printf("Could not load the PS4 FreeType module\n");
-        SDL_Quit();
-        return 1;
+        logStage("FREETYPE_MODULE_LOAD_FAILED");
+        stayAlive();
     }
-    if (FT_Init_FreeType(&gFt) != 0 || FT_New_Face(gFt, FONT_PATH, 0, &gFont) != 0) {
-        std::printf("Could not load font: %s\n", FONT_PATH);
-        if (gFt) FT_Done_FreeType(gFt);
-        SDL_Quit();
-        return 1;
+    if (FT_Init_FreeType(&gFt) != 0) {
+        logStage("FREETYPE_INIT_FAILED");
+        stayAlive();
+    }
+    if (FT_New_Face(gFt, FONT_PATH, 0, &gFont) != 0) {
+        logStage("FONT_FILE_LOAD_FAILED");
+        stayAlive();
     }
     FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
+    logStage("FREETYPE_READY");
 
-    // Use the PS4 display in fullscreen mode. The SDL PS4 backend expects
-    // a fullscreen window for reliable video output.
-    gWindow = SDL_CreateWindow("PS4 Notepad", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                               SCREEN_W, SCREEN_H, SDL_WINDOW_FULLSCREEN);
+    gWindow = SDL_CreateWindow("PS4 Notepad", SDL_WINDOWPOS_CENTERED,
+                               SDL_WINDOWPOS_CENTERED, SCREEN_W, SCREEN_H,
+                               SDL_WINDOW_SHOWN);
     if (!gWindow) {
-        std::printf("SDL_CreateWindow failed: %s\n", SDL_GetError());
-        FT_Done_Face(gFont); FT_Done_FreeType(gFt); SDL_Quit(); return 1;
+        logStage("WINDOW_CREATE_FAILED");
+        stayAlive();
     }
-    SDL_Surface *surface = SDL_GetWindowSurface(gWindow);
-    gRenderer = SDL_CreateSoftwareRenderer(surface);
+    logStage("WINDOW_CREATE_OK");
+
+    gRenderer = SDL_CreateRenderer(gWindow, -1,
+        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!gRenderer) gRenderer = SDL_CreateRenderer(gWindow, -1, 0);
     if (!gRenderer) {
-        std::printf("SDL_CreateSoftwareRenderer failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(gWindow); FT_Done_Face(gFont); FT_Done_FreeType(gFt); SDL_Quit(); return 1;
+        logStage("RENDERER_CREATE_FAILED");
+        stayAlive();
     }
+    logStage("RENDERER_CREATE_OK");
+    SDL_RenderSetLogicalSize(gRenderer, SCREEN_W, SCREEN_H);
     SDL_SetRenderDrawBlendMode(gRenderer, SDL_BLENDMODE_BLEND);
     SDL_StartTextInput();
 
-    if (SDL_NumJoysticks() > 0) gController = SDL_JoystickOpen(0);
     gStatus = "Ready - files are stored in /data/PS4-Notepad by default";
+    OrbisPadData padData{};
+    uint32_t previousButtons = 0;
 
     while (gRunning) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) handleEvent(event);
+
+        if (padHandle >= 0 && scePadReadState(padHandle, &padData) == 0) {
+            const uint32_t buttons = padData.buttons;
+            const uint32_t pressed = buttons & ~previousButtons;
+            if (gDialog == DIALOG_CONFIRM) {
+                if (pressed & ORBIS_PAD_BUTTON_LEFT) gDialogChoice = (gDialogChoice + 2) % 3;
+                if (pressed & ORBIS_PAD_BUTTON_RIGHT) gDialogChoice = (gDialogChoice + 1) % 3;
+                if (pressed & ORBIS_PAD_BUTTON_CROSS) confirmChoice();
+                if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
+                    gDialog = DIALOG_NONE; gPendingAction = ACTION_NONE;
+                }
+            } else if (gDialog == DIALOG_OPEN || gDialog == DIALOG_SAVE) {
+                if (pressed & ORBIS_PAD_BUTTON_CROSS) acceptPathDialog();
+                if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
+                    gDialog = DIALOG_NONE; gPendingAction = ACTION_NONE;
+                }
+            } else {
+                if (pressed & ORBIS_PAD_BUTTON_L1) gToolbarFocus = (gToolbarFocus + 3) % 4;
+                if (pressed & ORBIS_PAD_BUTTON_R1) gToolbarFocus = (gToolbarFocus + 1) % 4;
+                if (pressed & ORBIS_PAD_BUTTON_CROSS) toolbarAction(gToolbarFocus);
+                if (pressed & ORBIS_PAD_BUTTON_OPTIONS) {
+                    if (gCurrentPath.empty()) beginSaveAsDialog(); else saveDocument();
+                }
+                if (pressed & ORBIS_PAD_BUTTON_LEFT)
+                    moveCursor(previousCodepoint(gDocument, gCursor), false);
+                if (pressed & ORBIS_PAD_BUTTON_RIGHT)
+                    moveCursor(nextCodepoint(gDocument, gCursor), false);
+                if (pressed & ORBIS_PAD_BUTTON_UP) moveVertical(false, false);
+                if (pressed & ORBIS_PAD_BUTTON_DOWN) moveVertical(true, false);
+            }
+            previousButtons = buttons;
+        }
+
         renderFrame();
-        SDL_Delay(16);
+        SDL_Delay(12);
     }
 
+    logStage("UI_LOOP_EXITED");
     SDL_StopTextInput();
-    if (gController) SDL_JoystickClose(gController);
+    if (padHandle >= 0) scePadClose(padHandle);
     SDL_DestroyRenderer(gRenderer);
     SDL_DestroyWindow(gWindow);
     if (gFont) FT_Done_Face(gFont);
     if (gFt) FT_Done_FreeType(gFt);
     SDL_Quit();
+    logStage("SDL_CLEANUP_DONE");
+    stayAlive();
     return 0;
 }
