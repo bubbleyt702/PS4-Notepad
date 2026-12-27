@@ -85,9 +85,21 @@ jobs:
 
       - name: Build and validate PKG
         run: |
-          clangxx="$(find "$OO_PS4_TOOLCHAIN" -type f -name clang++ -print -quit)"
-          lld="$(find "$OO_PS4_TOOLCHAIN" -type f -name ld.lld -print -quit)"
-          make CXX="\${clangxx:-clang++}" LD="\${lld:-ld.lld}"
+          # clang++ and ld.lld may be symlinks in the OpenOrbis toolchain.
+          clangxx="$(find "$OO_PS4_TOOLCHAIN" -name clang++ -print -quit)"
+          lld="$(find "$OO_PS4_TOOLCHAIN" -name ld.lld -print -quit)"
+          if [ -z "$clangxx" ] || [ ! -x "$clangxx" ]; then
+            echo "OpenOrbis clang++ missing or not executable"
+            find "$OO_PS4_TOOLCHAIN" -name 'clang*' -print | head -50
+            exit 1
+          fi
+          if [ -z "$lld" ] || [ ! -x "$lld" ]; then
+            echo "OpenOrbis ld.lld missing or not executable"
+            exit 1
+          fi
+          echo "Using compiler: $clangxx"
+          echo "Using linker: $lld"
+          make CXX="$clangxx" LD="$lld"
           pkg="IV0000-NTPD00001_00-PS4NOTEPAD000000.pkg"
           test -s "$pkg"
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_validate --verbose "$pkg"
