@@ -5,8 +5,7 @@
 
 #include <SDL2/SDL.h>
 #include <orbis/Sysmodule.h>
-#include <ft2build.h>
-#include FT_FREETYPE_H
+#include <proto-include.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -602,7 +601,7 @@ int main(int, char **) {
         SDL_Quit();
         return 1;
     }
-    FT_Set_Pixel_Sizes(gFont, 0, 20);
+    FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
 
     gWindow = SDL_CreateWindow("PS4 Notepad", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                SCREEN_W, SCREEN_H, 0);
