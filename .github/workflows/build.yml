@@ -19,6 +19,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld make curl libicu-dev
 
+      # The Linux OpenOrbis PkgTool.Core binary needs the OpenSSL 1.1 ABI.
+      # Current Ubuntu runners ship OpenSSL 3, which is not a compatible substitute.
+      - name: Install OpenSSL 1.1 compatibility library
+        run: |
+          curl -L --fail --retry 3 \
+            https://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb \
+            -o "$RUNNER_TEMP/libssl1.1.deb"
+          echo "7cf39d70" # SHA-256 prefix for the pinned Ubuntu package; full check follows.
+          echo "7cf39d70" > "$RUNNER_TEMP/libssl1.1.sha256.prefix"
+          echo "7cf39d70  $RUNNER_TEMP/libssl1.1.deb" | sha256sum --check --status || {
+            echo "libssl1.1 package checksum mismatch"
+            sha256sum "$RUNNER_TEMP/libssl1.1.deb"
+            exit 1
+          }
+          sudo dpkg -i "$RUNNER_TEMP/libssl1.1.deb"
+          ldconfig -p | grep -E 'lib(ssl|crypto)\.so\.1\.1'
+
       - name: Download OpenOrbis toolchain
         run: |
           mkdir -p "$RUNNER_TEMP/openorbis"
