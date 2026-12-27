@@ -475,8 +475,8 @@ static void renderFrame() {
     drawText(gStatus, 48, 1024, C_MUTED, 1400);
     drawText("USB keyboard: Ctrl+N/O/S, Ctrl+A/C/V, arrows, Shift+arrows", 48, 1050, C_MUTED, 1600);
     if (gDialog != DIALOG_NONE) drawDialog();
+    // SDL software renderer presents the frame through SDL_RenderPresent.
     SDL_RenderPresent(gRenderer);
-    SDL_UpdateWindowSurface(gWindow);
 }
 
 static void toolbarAction(int index) {
@@ -603,8 +603,10 @@ int main(int, char **) {
     }
     FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
 
+    // Use the PS4 display in fullscreen mode. The SDL PS4 backend expects
+    // a fullscreen window for reliable video output.
     gWindow = SDL_CreateWindow("PS4 Notepad", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                               SCREEN_W, SCREEN_H, 0);
+                               SCREEN_W, SCREEN_H, SDL_WINDOW_FULLSCREEN);
     if (!gWindow) {
         std::printf("SDL_CreateWindow failed: %s\n", SDL_GetError());
         FT_Done_Face(gFont); FT_Done_FreeType(gFt); SDL_Quit(); return 1;
