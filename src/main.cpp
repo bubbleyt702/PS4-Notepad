@@ -798,15 +798,15 @@ int main(int, char **) {
 
     // Match the known-working PS4 Calculator SDL2 startup sequence.
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        logStage(SDL_GetError());
         logStage("SDL_VIDEO_INIT_FAILED");
-        stayAlive();
+        return 1;
     }
     logStage("SDL_VIDEO_INIT_OK");
 
-    OrbisUserServiceInitializeParams userParams{};
-    userParams.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
+    // SDL-PS4 initializes the internal User Service in PS4_LoadModules().
+    // Do not initialize it a second time here.
     int userId = -1;
-    if (sceUserServiceInitialize(&userParams) != 0) logStage("USER_SERVICE_INIT_FAILED");
     if (sceUserServiceGetInitialUser(&userId) != 0 || userId < 0) {
         logStage("GET_INITIAL_USER_FAILED");
         userId = -1;
@@ -819,15 +819,19 @@ int main(int, char **) {
 
     if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_FREETYPE_OL) < 0) {
         logStage("FREETYPE_MODULE_LOAD_FAILED");
-        stayAlive();
+        SDL_Quit();
+        return 1;
     }
     if (FT_Init_FreeType(&gFt) != 0) {
         logStage("FREETYPE_INIT_FAILED");
-        stayAlive();
+        SDL_Quit();
+        return 1;
     }
     if (FT_New_Face(gFt, FONT_PATH, 0, &gFont) != 0) {
         logStage("FONT_FILE_LOAD_FAILED");
-        stayAlive();
+        FT_Done_FreeType(gFt);
+        SDL_Quit();
+        return 1;
     }
     FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
     logStage("FREETYPE_READY");
@@ -836,8 +840,12 @@ int main(int, char **) {
                                SDL_WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H,
                                SDL_WINDOW_SHOWN);
     if (!gWindow) {
+        logStage(SDL_GetError());
         logStage("WINDOW_CREATE_FAILED");
-        stayAlive();
+        FT_Done_Face(gFont);
+        FT_Done_FreeType(gFt);
+        SDL_Quit();
+        return 1;
     }
     logStage("WINDOW_CREATE_OK");
 
@@ -845,8 +853,13 @@ int main(int, char **) {
         SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!gRenderer) gRenderer = SDL_CreateRenderer(gWindow, -1, 0);
     if (!gRenderer) {
+        logStage(SDL_GetError());
         logStage("RENDERER_CREATE_FAILED");
-        stayAlive();
+        SDL_DestroyWindow(gWindow);
+        FT_Done_Face(gFont);
+        FT_Done_FreeType(gFt);
+        SDL_Quit();
+        return 1;
     }
     logStage("RENDERER_CREATE_OK");
     SDL_RenderSetLogicalSize(gRenderer, SCREEN_W, SCREEN_H);
@@ -860,6 +873,7 @@ int main(int, char **) {
     OrbisPadData padData{};
     uint32_t previousButtons = 0;
 
+    bool firstFrameLogged = false;
     while (gRunning) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) handleEvent(event);
@@ -898,6 +912,17 @@ int main(int, char **) {
         }
 
         renderFrame();
+        if (!firstFrameLogged) {
+            SDL_RendererInfo info{};
+            if (SDL_GetRendererInfo(gRenderer, &info) == 0) {
+                logStage(info.name ? info.name : "RENDERER_NAME_UNKNOWN");
+            } else {
+                logStage(SDL_GetError());
+                logStage("RENDERER_INFO_FAILED");
+            }
+            logStage("FIRST_FRAME_PRESENT_CALLED");
+            firstFrameLogged = true;
+        }
     }
 
     logStage("UI_LOOP_EXITED");
@@ -910,6 +935,5 @@ int main(int, char **) {
     if (gFt) FT_Done_FreeType(gFt);
     SDL_Quit();
     logStage("SDL_CLEANUP_DONE");
-    stayAlive();
     return 0;
 }
