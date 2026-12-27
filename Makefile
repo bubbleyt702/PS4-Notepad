@@ -67,7 +67,7 @@ sce_sys/icon0.png sce_sys/about/right.sprx:
 	$(MAKE) prepare-assets
 
 $(CONTENT_ID).pkg: prepare-assets eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx
-	$(TOOLCHAIN)/bin/$(CDIR)/create-gp4 -out pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx assets/fonts/VeraMono.ttf"
+	$(TOOLCHAIN)/bin/$(CDIR)/create-gp4 -out pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx assets/fonts/VeraMono.ttf assets/fonts/VeraMono-LICENSE.txt"
 	$(TOOLCHAIN)/bin/$(CDIR)/PkgTool.Core pkg_build pkg.gp4 .
 
 clean:
