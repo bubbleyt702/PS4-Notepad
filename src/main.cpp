@@ -794,6 +794,8 @@ static void stayAlive() { for (;;) SDL_Delay(1000); }
 int main(int, char **) {
     setvbuf(stdout, NULL, _IONBF, 0);
     mkdir(DATA_DIR, 0777);
+    FILE *oldLog = std::fopen("/data/PS4-Notepad.log", "w");
+    if (oldLog) std::fclose(oldLog);
     logStage("ENTRY");
 
     // Match the known-working PS4 Calculator SDL2 startup sequence.
@@ -836,9 +838,14 @@ int main(int, char **) {
     FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
     logStage("FREETYPE_READY");
 
+    // SDL-PS4 creates its EGL surface in PS4_CreateWindow().
+    // The OpenGL flag is required so SDL initializes the EGL display first.
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     gWindow = SDL_CreateWindow("PS4 Notepad", SDL_WINDOWPOS_CENTERED,
                                SDL_WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H,
-                               SDL_WINDOW_SHOWN);
+                               SDL_WINDOW_SHOWN | SDL_WINDOW_OPENGL);
     if (!gWindow) {
         logStage(SDL_GetError());
         logStage("WINDOW_CREATE_FAILED");
@@ -849,9 +856,10 @@ int main(int, char **) {
     }
     logStage("WINDOW_CREATE_OK");
 
+    // PS4 SDL-PS4 exposes the accelerated OpenGL ES 2 renderer.
+    // Do not fall back to SDL's software renderer on this EGL-only backend.
     gRenderer = SDL_CreateRenderer(gWindow, -1,
         SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!gRenderer) gRenderer = SDL_CreateRenderer(gWindow, -1, 0);
     if (!gRenderer) {
         logStage(SDL_GetError());
         logStage("RENDERER_CREATE_FAILED");
