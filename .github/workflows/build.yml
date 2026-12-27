@@ -70,9 +70,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: SDL-PS4/orbis
-          key: sdl-ps4-piglet-oo054-${{ hashFiles('SDL-PS4/**') }}
+          key: sdl-ps4-piglet-oo054-arfix-v2-${{ hashFiles('SDL-PS4/**') }}
           restore-keys: |
-            sdl-ps4-piglet-oo054-
+            sdl-ps4-piglet-oo054-arfix-v2-
 
       - name: Build SDL-PS4 (Piglet GPU renderer)
         if: steps.cache-sdl2-piglet.outputs.cache-hit != 'true'
@@ -80,6 +80,9 @@ jobs:
         run: |
           mkdir -p orbis
           cmake -S . -B orbis --toolchain cmake/openorbis.cmake -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_AR=/usr/bin/llvm-ar \
+            -DCMAKE_RANLIB=/usr/bin/llvm-ranlib \
+            -DCMAKE_LINKER=/usr/bin/ld.lld \
             -DHAVE_GCC_WERROR_DECLARATION_AFTER_STATEMENT=FALSE
           cmake --build orbis -j "$(nproc)"
 
