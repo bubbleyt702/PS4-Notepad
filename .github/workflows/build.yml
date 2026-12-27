@@ -17,7 +17,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld make curl
+          sudo apt-get install -y clang lld make curl libicu-dev
 
       - name: Download OpenOrbis toolchain
         run: |
