@@ -51,3 +51,7 @@ This project is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
 ## Testing status
 
 This is the Phase 1 implementation branch. A successful GitHub commit or CI build does not mean the application has been tested on a physical PS4. Hardware validation is required before Phase 1 can be marked complete.
+
+## Rendering credits
+
+- SDL-PS4 GPU rendering backend: [bucanero/SDL-PS4](https://github.com/bucanero/SDL-PS4), used by [AldySan/ps4_remote_pkg_installer_nextgen](https://github.com/AldySan/ps4_remote_pkg_installer_nextgen). The glyph-texture caching approach is adapted from that project's renderer-friendly font drawing design.
