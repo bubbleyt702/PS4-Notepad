@@ -7,6 +7,8 @@
 #include <orbis/Sysmodule.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
+#include <orbis/libkernel.h>
+#include <orbis/_types/keyboard.h>
 #include <proto-include.h>
 
 #include <algorithm>
@@ -49,6 +51,15 @@ static std::string gPendingPath;
 static int gDialogChoice = 0;
 static int gToolbarFocus = 0;
 static int gScrollLine = 0;
+typedef int32_t (*KeyboardInitFn)(void);
+typedef int32_t (*KeyboardOpenFn)(int32_t, int32_t, int32_t, void *);
+typedef int32_t (*KeyboardReadFn)(int32_t, OrbisKeyboardData *);
+static KeyboardInitFn gKeyboardInit = NULL;
+static KeyboardOpenFn gKeyboardOpen = NULL;
+static KeyboardReadFn gKeyboardRead = NULL;
+static int gKeyboardHandle = -1;
+static uint16_t gPreviousKeys[32] = {};
+static unsigned int gPreviousKeyCount = 0;
 
 struct Color { Uint8 r, g, b, a; };
 static const Color C_BG       = { 18, 22, 30, 255 };
@@ -562,6 +573,140 @@ static void handleEvent(const SDL_Event &event) {
     }
 }
 
+
+static void logStage(const char *message);
+
+static int loadKeyboardModule() {
+    sceSysmoduleLoadModule(ORBIS_SYSMODULE_KEYBOARD);
+    const char *sandbox = sceKernelGetFsSandboxRandomWord();
+    char path[160], dir0[64], dir1[64];
+    std::snprintf(dir0, sizeof(dir0), "/%s/common/lib/", sandbox ? sandbox : "system");
+    std::snprintf(dir1, sizeof(dir1), "/%s/priv/lib/", sandbox ? sandbox : "system");
+    const char *dirs[3] = { dir0, dir1, "/system/common/lib/" };
+    int module = -1;
+    for (int i = 0; i < 3 && module < 0; ++i) {
+        std::snprintf(path, sizeof(path), "%slibSceKeyboard.sprx", dirs[i]);
+        module = (int)sceKernelLoadStartModule(path, 0, NULL, 0, NULL, NULL);
+    }
+    if (module < 0) {
+        sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_KEYBOARD);
+        for (int i = 0; i < 3 && module < 0; ++i) {
+            std::snprintf(path, sizeof(path), "%slibSceKeyboard.sprx", dirs[i]);
+            module = (int)sceKernelLoadStartModule(path, 0, NULL, 0, NULL, NULL);
+        }
+    }
+    if (module < 0) { logStage("KEYBOARD_MODULE_LOAD_FAILED"); return -1; }
+
+    void *symbol = NULL;
+    if (sceKernelDlsym(module, "sceKeyboardInit", &symbol) == 0) gKeyboardInit = (KeyboardInitFn)symbol;
+    symbol = NULL;
+    if (sceKernelDlsym(module, "sceKeyboardOpen", &symbol) == 0) gKeyboardOpen = (KeyboardOpenFn)symbol;
+    symbol = NULL;
+    if (sceKernelDlsym(module, "sceKeyboardReadState", &symbol) == 0) gKeyboardRead = (KeyboardReadFn)symbol;
+    if (!gKeyboardInit || !gKeyboardOpen || !gKeyboardRead) {
+        logStage("KEYBOARD_SYMBOLS_MISSING"); return -1;
+    }
+    int initResult = gKeyboardInit();
+    int keyboardUser = -1;
+    if (sceUserServiceGetInitialUser(&keyboardUser) != 0 || keyboardUser < 0) {
+        logStage("KEYBOARD_USER_LOOKUP_FAILED"); return -1;
+    }
+    int handle = gKeyboardOpen(keyboardUser, 0, 0, NULL);
+    if (initResult != 0) logStage("KEYBOARD_INIT_RETURNED_ERROR");
+    return handle;
+}
+
+static SDL_Keymod keyboardModifiers(uint32_t mods) {
+    SDL_Keymod result = KMOD_NONE;
+    if (mods & (ORBIS_KEYBOARD_MOD_LEFT_CTRL | ORBIS_KEYBOARD_MOD_RIGHT_CTRL)) result = (SDL_Keymod)(result | KMOD_CTRL);
+    if (mods & (ORBIS_KEYBOARD_MOD_LEFT_SHIFT | ORBIS_KEYBOARD_MOD_RIGHT_SHIFT)) result = (SDL_Keymod)(result | KMOD_SHIFT);
+    if (mods & (ORBIS_KEYBOARD_MOD_LEFT_ALT | ORBIS_KEYBOARD_MOD_RIGHT_ALT)) result = (SDL_Keymod)(result | KMOD_ALT);
+    return result;
+}
+static bool keyIsHeld(const uint16_t *keys, unsigned count, uint16_t key) {
+    for (unsigned i = 0; i < count; ++i) if (keys[i] == key) return true;
+    return false;
+}
+static void sendNativeKey(SDL_Keycode sym, SDL_Keymod mod) {
+    SDL_KeyboardEvent key{};
+    key.keysym.sym = sym;
+    key.keysym.mod = mod;
+    if (gDialog == DIALOG_OPEN || gDialog == DIALOG_SAVE) {
+        if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER || sym == SDLK_ESCAPE || sym == SDLK_BACKSPACE) handlePathKey(sym);
+    } else if (gDialog == DIALOG_CONFIRM) {
+        if (sym == SDLK_LEFT) gDialogChoice = (gDialogChoice + 2) % 3;
+        else if (sym == SDLK_RIGHT) gDialogChoice = (gDialogChoice + 1) % 3;
+        else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) confirmChoice();
+        else if (sym == SDLK_ESCAPE) { gDialog = DIALOG_NONE; gPendingAction = ACTION_NONE; }
+    } else handleEditorKey(key);
+}
+static void insertNativeCharacter(char ch) {
+    if (gDialog == DIALOG_OPEN || gDialog == DIALOG_SAVE) {
+        if (gPathInput.size() < 1023) gPathInput.push_back(ch);
+    } else if (gDialog == DIALOG_NONE) insertText(std::string(1, ch));
+}
+static void processNativeUsage(uint16_t usage, uint32_t mods, uint32_t locks) {
+    SDL_Keymod mod = keyboardModifiers(mods);
+    bool shift = (mod & KMOD_SHIFT) != 0;
+    bool caps = (locks & ORBIS_KEYBOARD_CAPS_LOCK) != 0;
+    if (usage >= 0x04 && usage <= 0x1d) {
+        char ch = (char)('a' + usage - 0x04);
+        if (shift != caps) ch = (char)(ch - 'a' + 'A');
+        if (mod & KMOD_CTRL) sendNativeKey((SDL_Keycode)(SDLK_a + usage - 0x04), mod);
+        else insertNativeCharacter(ch);
+        return;
+    }
+    if (usage >= 0x1e && usage <= 0x27) {
+        static const char normal[] = "1234567890";
+        static const char shifted[] = "!@#$%^&*()";
+        insertNativeCharacter(shift ? shifted[usage - 0x1e] : normal[usage - 0x1e]);
+        return;
+    }
+    switch (usage) {
+        case 0x28: sendNativeKey(SDLK_RETURN, mod); return;
+        case 0x29: sendNativeKey(SDLK_ESCAPE, mod); return;
+        case 0x2a: sendNativeKey(SDLK_BACKSPACE, mod); return;
+        case 0x2b: sendNativeKey(SDLK_TAB, mod); return;
+        case 0x2c: insertNativeCharacter(' '); return;
+        case 0x2d: insertNativeCharacter(shift ? '_' : '-'); return;
+        case 0x2e: insertNativeCharacter(shift ? '+' : '='); return;
+        case 0x2f: insertNativeCharacter(shift ? '{' : '['); return;
+        case 0x30: insertNativeCharacter(shift ? '}' : ']'); return;
+        case 0x31: insertNativeCharacter(shift ? '|' : '\\'); return;
+        case 0x33: insertNativeCharacter(shift ? ':' : ';'); return;
+        case 0x34: insertNativeCharacter(shift ? '"' : '\''); return;
+        case 0x35: insertNativeCharacter(shift ? '~' : (char)0x60); return;
+        case 0x36: insertNativeCharacter(shift ? '<' : ','); return;
+        case 0x37: insertNativeCharacter(shift ? '>' : '.'); return;
+        case 0x38: insertNativeCharacter(shift ? '?' : '/'); return;
+        case 0x49: sendNativeKey(SDLK_INSERT, mod); return;
+        case 0x4a: sendNativeKey(SDLK_HOME, mod); return;
+        case 0x4b: sendNativeKey(SDLK_PAGEUP, mod); return;
+        case 0x4c: sendNativeKey(SDLK_DELETE, mod); return;
+        case 0x4d: sendNativeKey(SDLK_END, mod); return;
+        case 0x4e: sendNativeKey(SDLK_PAGEDOWN, mod); return;
+        case 0x4f: sendNativeKey(SDLK_RIGHT, mod); return;
+        case 0x50: sendNativeKey(SDLK_LEFT, mod); return;
+        case 0x51: sendNativeKey(SDLK_DOWN, mod); return;
+        case 0x52: sendNativeKey(SDLK_UP, mod); return;
+        default: return;
+    }
+}
+static void pollNativeKeyboard() {
+    if (gKeyboardHandle < 0 || !gKeyboardRead) return;
+    OrbisKeyboardData data{};
+    if (gKeyboardRead(gKeyboardHandle, &data) != 0) return;
+    unsigned count = data.nkeys < 0 ? 0 : (unsigned)data.nkeys;
+    if (count > 32) count = 32;
+    for (unsigned i = 0; i < count; ++i) {
+        uint16_t usage = data.keycodes[i];
+        if (!keyIsHeld(gPreviousKeys, gPreviousKeyCount, usage))
+            processNativeUsage(usage, data.mods, data.locks);
+    }
+    std::memcpy(gPreviousKeys, data.keycodes, count * sizeof(uint16_t));
+    gPreviousKeyCount = count;
+}
+
 static void logStage(const char *message) {
     FILE *file = std::fopen("/data/PS4-Notepad.log", "a");
     if (file) { std::fprintf(file, "%s\n", message); std::fclose(file); }
@@ -631,12 +776,16 @@ int main(int, char **) {
     SDL_StartTextInput();
 
     gStatus = "Ready - files are stored in /data/PS4-Notepad by default";
+    gKeyboardHandle = loadKeyboardModule();
+    logStage(gKeyboardHandle >= 0 ? "USB_KEYBOARD_OPEN_OK" : "USB_KEYBOARD_UNAVAILABLE");
+
     OrbisPadData padData{};
     uint32_t previousButtons = 0;
 
     while (gRunning) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) handleEvent(event);
+        pollNativeKeyboard();
 
         if (padHandle >= 0 && scePadReadState(padHandle, &padData) == 0) {
             const uint32_t buttons = padData.buttons;
