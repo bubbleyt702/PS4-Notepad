@@ -838,14 +838,13 @@ int main(int, char **) {
     FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
     logStage("FREETYPE_READY");
 
-    // SDL-PS4 creates its EGL surface in PS4_CreateWindow().
-    // The OpenGL flag is required so SDL initializes the EGL display first.
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    // Match the known-working PS4 Calculator startup: its PS4 SDL backend
+    // initializes Piglet during SDL_Init and creates the window without EGL flags.
+    // SDL_WINDOW_OPENGL forces SDL_EGL_LoadLibrary(EGL_DEFAULT_DISPLAY), which
+    // fails on this PS4 backend before PS4_CreateWindow() can create its surface.
     gWindow = SDL_CreateWindow("PS4 Notepad", SDL_WINDOWPOS_CENTERED,
                                SDL_WINDOWPOS_CENTERED, WINDOW_W, WINDOW_H,
-                               SDL_WINDOW_SHOWN | SDL_WINDOW_OPENGL);
+                               SDL_WINDOW_SHOWN);
     if (!gWindow) {
         logStage(SDL_GetError());
         logStage("WINDOW_CREATE_FAILED");
@@ -856,10 +855,14 @@ int main(int, char **) {
     }
     logStage("WINDOW_CREATE_OK");
 
-    // PS4 SDL-PS4 exposes the accelerated OpenGL ES 2 renderer.
-    // Do not fall back to SDL's software renderer on this EGL-only backend.
+    // Use the same renderer selection as the confirmed-working PS4 Calculator.
     gRenderer = SDL_CreateRenderer(gWindow, -1,
         SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!gRenderer) {
+        logStage(SDL_GetError());
+        logStage("ACCELERATED_RENDERER_UNAVAILABLE");
+        gRenderer = SDL_CreateRenderer(gWindow, -1, 0);
+    }
     if (!gRenderer) {
         logStage(SDL_GetError());
         logStage("RENDERER_CREATE_FAILED");
