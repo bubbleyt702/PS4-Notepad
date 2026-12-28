@@ -1,0 +1,8 @@
+build/
+*.elf
+*.o
+*.oelf
+*.pkg
+pkg.gp4
+sce_sys/param.sfo
+assets/fonts/VeraMono.ttf
