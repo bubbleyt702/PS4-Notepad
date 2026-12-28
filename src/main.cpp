@@ -819,25 +819,6 @@ int main(int, char **) {
     if (padHandle < 0) logStage("PAD_OPEN_FAILED");
     else logStage("NATIVE_PAD_OPEN_OK");
 
-    if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_FREETYPE_OL) < 0) {
-        logStage("FREETYPE_MODULE_LOAD_FAILED");
-        SDL_Quit();
-        return 1;
-    }
-    if (FT_Init_FreeType(&gFt) != 0) {
-        logStage("FREETYPE_INIT_FAILED");
-        SDL_Quit();
-        return 1;
-    }
-    if (FT_New_Face(gFt, FONT_PATH, 0, &gFont) != 0) {
-        logStage("FONT_FILE_LOAD_FAILED");
-        FT_Done_FreeType(gFt);
-        SDL_Quit();
-        return 1;
-    }
-    FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
-    logStage("FREETYPE_READY");
-
     // Match the known-working PS4 Calculator startup: its PS4 SDL backend
     // initializes Piglet during SDL_Init and creates the window without EGL flags.
     // SDL_WINDOW_OPENGL forces SDL_EGL_LoadLibrary(EGL_DEFAULT_DISPLAY), which
@@ -873,6 +854,34 @@ int main(int, char **) {
         return 1;
     }
     logStage("RENDERER_CREATE_OK");
+
+    // Keep SDL-PS4's video/window initialization identical to the working
+    // Calculator startup. Load FreeType only after the EGL window and renderer
+    // exist; its module initialization must not run before PS4 window creation.
+    if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_FREETYPE_OL) < 0) {
+        logStage("FREETYPE_MODULE_LOAD_FAILED");
+        SDL_DestroyRenderer(gRenderer);
+        SDL_DestroyWindow(gWindow);
+        SDL_Quit();
+        return 1;
+    }
+    if (FT_Init_FreeType(&gFt) != 0) {
+        logStage("FREETYPE_INIT_FAILED");
+        SDL_DestroyRenderer(gRenderer);
+        SDL_DestroyWindow(gWindow);
+        SDL_Quit();
+        return 1;
+    }
+    if (FT_New_Face(gFt, FONT_PATH, 0, &gFont) != 0) {
+        logStage("FONT_FILE_LOAD_FAILED");
+        FT_Done_FreeType(gFt);
+        SDL_DestroyRenderer(gRenderer);
+        SDL_DestroyWindow(gWindow);
+        SDL_Quit();
+        return 1;
+    }
+    FT_Set_Char_Size(gFont, 0, 20 * 64, 72, 72);
+    logStage("FREETYPE_READY");
     SDL_RenderSetLogicalSize(gRenderer, SCREEN_W, SCREEN_H);
     SDL_SetRenderDrawBlendMode(gRenderer, SDL_BLENDMODE_BLEND);
     SDL_StartTextInput();
